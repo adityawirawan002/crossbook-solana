@@ -1,0 +1,23 @@
+{
+ "captured_at": "2026-12-07T17:42:22.630Z",
+ "slot": 478675303,
+ "rpc": "https://solana-rpc.publicnode.com",
+ "priority_fee_lamports_median": 0,
+ "files": [
+  {
+   "file": "fixtures/sol-usdc.json",
+   "bytes": 25162,
+   "sha256": "009b1577f195e0118cdb6308351657911f7db8dd66eb6c5b6e10e3b1da5834f3"
+  },
+  {
+   "file": "fixtures/jup-usdc.json",
+   "bytes": 28215,
+   "sha256": "95f31061ddf7e8735b708d0908baa95655224f981c60967017ba5be4d183fb05"
+  },
+  {
+   "file": "fixtures/spyx-usdc.json",
+   "bytes": 36042,
+   "sha256": "516f1508cfb6db3883dc0bedb6d699ee5a48936de826f227d46a1bdcee8fc76a"
+  }
+ ]
+}
