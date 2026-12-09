@@ -56,7 +56,7 @@ Every CoinGecko Pro / Onchain / RWA endpoint directly powers a live numeric calc
 
 ## How Solana is used
 
-1. **On-Chain Pool Owner Program Verification (Solana Mainnet RPC):** Calls `getSlot`, `getRecentPrioritizationFees`, and batched `getAccountInfo` (`dataSlice: { offset: 0, length: 0 }`) against Solana RPC to verify each discovered pool account actually belongs to its expected on-chain AMM program (`Orca Whirlpool whirLbMiic…`, `Raydium CLMM CAMMCzo5…`, `Meteora DLMM LBUZKhRx…`, `PancakeSwap V3 HpNfyc2S…`, `ZeroFi ZERor4xh…`, `Byreal REALQqNE…`) and displays the verified `✓` badge and slot in provenance.
+1. **On-Chain Pool Owner Program Verification (Solana Mainnet RPC):** Calls `getSlot`, `getRecentPrioritizationFees`, and a single batched `getMultipleAccounts` (`dataSlice: { offset: 0, length: 0 }`) per pair against a 3-RPC failover set (`api.mainnet-beta.solana.com`, `solana.api.pocket.network`, `solana-rpc.publicnode.com`). Every discovered pool is verified against its expected AMM program — Orca Whirlpool `whirLbMiic…`, Raydium AMM v4 `675kPX9M…`, Raydium CLMM `CAMMCzo5…`, Raydium CPMM `CPMMoo8L…`, Meteora DLMM `LBUZKhRx…`, Meteora Pools `Eo7WjKq6…`, Phoenix `PhoeNiXZ…`, OpenBook v2 `opnb2LAf…`, Lifinity `2wT8Yq49…`, PumpSwap `pAMMBay6…`, PancakeSwap V3 `HpNfyc2S…`, ZeroFi `ZERor4xh…`, Byreal `REALQqNE…` — and displays the verified `✓` badge and live slot in provenance.
 2. **Unsigned Jupiter Execution Plan Builder (`lite-api.jup.ag/swap/v1`):** `POST /api/plan` queries Jupiter `/quote` and `/swap` (or `/swap-instructions` in demo) for the user's selected pair, order size, and slippage tolerance, cross-checks Jupiter's route impact against CoinGecko reserve math, and returns an **unsigned** `swapTransaction` (base64) for the user's browser wallet (**Phantom** or **Solflare**) to sign and broadcast directly. **CROSSBOOK never requests, receives, or holds a private key.**
 
 ---
@@ -79,7 +79,7 @@ Requires **Node.js 22+**. Zero `npm install` needed.
 git clone https://github.com/adityawirawan002/crossbook-solana.git
 cd crossbook-solana
 
-# 1. Run all 49 unit, math, fixture, API, and degradation tests
+# 1. Run all 55 unit, math, fixture, API, owner-verification, favicon, and degradation tests
 npm test
 
 # 2. Start local server (defaults to ?mode=demo with zero API keys needed)

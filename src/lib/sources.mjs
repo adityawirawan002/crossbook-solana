@@ -19,20 +19,35 @@ export const PAIRS = {
 export const PAIR_IDS = Object.keys(PAIRS);
 
 const CG_PRO = 'https://pro-api.coingecko.com/api/v3';
-const DEFAULT_RPC = 'https://solana-rpc.publicnode.com';
+const DEFAULT_RPCS = [
+  'https://api.mainnet-beta.solana.com',
+  'https://solana.api.pocket.network',
+  'https://solana-rpc.publicnode.com',
+];
 const FEE_BPS = { orca: 4, 'raydium-clmm': 4, meteora: 25, 'pancakeswap-v3-solana': 5, zerofi: 5, byreal: 5 };
 
 // Concentration guess per venue for the CLMM approximation. Published assumption,
 // printed next to the model name in the UI. Full-range AMMs get 1.
 const CLMM_CONCENTRATION = { 'raydium-clmm': 6, orca: 6, meteora: 8, 'pancakeswap-v3-solana': 4, zerofi: 3, byreal: 3 };
 
-const DEX_PROGRAM_NAMES = {
+export const DEX_PROGRAM_NAMES = {
+  // Orca
   whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc: 'Orca Whirlpool',
+  // Raydium
+  '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8': 'Raydium AMM v4',
   CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK: 'Raydium CLMM',
+  CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C: 'Raydium CPMM',
+  // Meteora
   LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo: 'Meteora DLMM',
+  Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB: 'Meteora Pools',
+  // Other Solana DEXs
   HpNfyc2Saw7RKkQd8nEL4khUcuPhQ7WwY1B2qjx8jxFq: 'PancakeSwap V3',
   ZERor4xhbUycZ6gb9ntrhqscUcZmAbQDjEAtCf4hbZY: 'ZeroFi',
   REALQqNEomY6cQGZJUGwywTBD2UmDT32rZcNnfxQ5N2: 'Byreal',
+  PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY: 'Phoenix',
+  opnb2LAfJYbRMAHHvqjCwQxanZn7ReEHp1k81EohpZb: 'OpenBook v2',
+  '2wT8Yq49kHgDzXuPxZSaeLaH1qbmGXtEyPy64bL7aD3c': 'Lifinity',
+  pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA: 'PumpSwap',
 };
 
 /** Metric envelope — every number that reaches the UI carries this. */
@@ -74,10 +89,12 @@ export async function cached(cache, key, ttlSeconds, produce) {
 }
 
 export class CG {
-  constructor(env, fetchImpl = fetch) {
+  constructor(env, fetchImpl) {
     this.key = env?.COINGECKO_API_KEY || '';
-    this.rpcUrl = env?.SOLANA_RPC_URL || DEFAULT_RPC;
-    this.fetch = fetchImpl;
+    const extra = env?.SOLANA_RPC_URLS ? String(env.SOLANA_RPC_URLS).split(',') : [];
+    this.rpcUrls = [...new Set([env?.SOLANA_RPC_URL, ...extra, ...DEFAULT_RPCS].filter(Boolean).map((u) => String(u).trim()))];
+    this.rpcUrl = this.rpcUrls[0];
+    this.fetch = fetchImpl || env?.__FETCH || fetch;
   }
   get live() { return Boolean(this.key); }
 
@@ -90,16 +107,57 @@ export class CG {
   }
 
   async rpc(method, params) {
-    const r = await this.fetch(this.rpcUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-    });
-    if (!r.ok) throw new Error(`RPC ${r.status} ${method}`);
-    const j = await r.json();
-    if (j.error) throw new Error(`RPC ${method}: ${j.error.message}`);
-    return j.result;
+    let lastErr = null;
+    for (const url of this.rpcUrls) {
+      try {
+        const r = await this.fetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        });
+        if (!r.ok) throw new Error(`RPC ${r.status} ${method}`);
+        const j = await r.json();
+        if (j.error) throw new Error(`RPC ${method}: ${j.error.message}`);
+        return j.result;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr || new Error(`RPC ${method}: no endpoint available`);
   }
+
+  /** Batch owner lookup — one getMultipleAccounts call per <=100 pools. */
+  async getMultipleAccounts(addresses) {
+    if (!addresses.length) return { value: [], slot: null };
+    const result = await this.rpc('getMultipleAccounts', [
+      addresses,
+      { encoding: 'base64', dataSlice: { offset: 0, length: 0 }, commitment: 'confirmed' },
+    ]);
+    return { value: result.value ?? [], slot: result.context?.slot ?? null };
+  }
+}
+
+/** Verify every pool owner in batches; the slot comes from the same RPC response. */
+export async function verifyPoolOwners(cg, rows) {
+  const out = [];
+  for (let i = 0; i < rows.length; i += 100) {
+    const chunk = rows.slice(i, i + 100);
+    try {
+      const { value, slot } = await cg.getMultipleAccounts(chunk.map((p) => p.address));
+      chunk.forEach((p, j) => {
+        const acct = value[j];
+        out.push({
+          address: p.address,
+          owner_program: acct?.owner ?? null,
+          verified: Boolean(acct?.owner),
+          slot: acct?.owner ? slot : null,
+        });
+      });
+    } catch {
+      for (const p of chunk) out.push({ address: p.address, owner_program: null, verified: false, slot: null });
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- fixtures
@@ -375,7 +433,22 @@ async function livePoolsForPair(cg, meta) {
       const dex = p.relationships?.dex?.data?.id ?? 'unknown';
       return {
         address: p.attributes.address,
-        label: ({ orca: 'Orca Whirlpool', 'raydium-clmm': 'Raydium CLMM', meteora: 'Meteora DLMM', 'pancakeswap-v3-solana': 'PancakeSwap V3', zerofi: 'ZeroFi', byreal: 'Byreal' }[dex] ?? `${dex} · ${p.attributes.address.slice(0, 4)}`),
+        label: ({
+          orca: 'Orca Whirlpool',
+          raydium: 'Raydium AMM v4',
+          'raydium-clmm': 'Raydium CLMM',
+          'raydium-cpmm': 'Raydium CPMM',
+          meteora: 'Meteora DLMM',
+          'meteora-dlmm': 'Meteora DLMM',
+          'meteora-pools': 'Meteora Pools',
+          phoenix: 'Phoenix',
+          openbook: 'OpenBook v2',
+          lifinity: 'Lifinity',
+          pumpswap: 'PumpSwap',
+          'pancakeswap-v3-solana': 'PancakeSwap V3',
+          zerofi: 'ZeroFi',
+          byreal: 'Byreal'
+        }[dex] ?? `${dex} · ${p.attributes.address.slice(0, 4)}`),
         dex,
         tvl_usd: Number(p.attributes.reserve_in_usd),
         price_usd: px,
@@ -396,14 +469,7 @@ async function liveBook(cg, pair, sizeUsd) {
     cg.rpc('getSlot', [{ commitment: 'confirmed' }]).catch(() => null),
   ]);
 
-  const owners = await waveMap(rows, 5, async (p) => {
-    try {
-      const r = await cg.rpc('getAccountInfo', [p.address, { encoding: 'base64', dataSlice: { offset: 0, length: 0 } }]);
-      return { address: p.address, owner_program: r.value?.owner ?? null, verified: Boolean(r.value), slot: r.context?.slot ?? null };
-    } catch {
-      return { address: p.address, owner_program: null, verified: false, slot: null };
-    }
-  });
+  const owners = await verifyPoolOwners(cg, rows);
 
   const tickerRows = (tickers?.body?.tickers ?? [])
     .filter((t) => ['USD', 'USDT', 'USDC'].includes(t.target) && t.converted_last?.usd)

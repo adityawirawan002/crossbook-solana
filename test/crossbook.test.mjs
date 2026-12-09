@@ -458,3 +458,136 @@ test('subrequest budget: a demo page issues zero upstream fetches', async () => 
   assert.equal(r.status, 200);
   assert.equal(calls, 0);
 });
+
+// ------------------------------------------------ live owner verification (P2)
+
+import { CG, DEX_PROGRAM_NAMES, verifyPoolOwners } from '../src/lib/sources.mjs';
+
+const POOL_OWNERS = {
+  raydium: '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8',
+  'raydium-clmm': 'CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK',
+  'raydium-cpmm': 'CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C',
+  orca: 'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc',
+  meteora: 'LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo',
+  'meteora-pools': 'Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB',
+  phoenix: 'PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY',
+  openbook: 'opnb2LAfJYbRMAHHvqjCwQxanZn7ReEHp1k81EohpZb',
+  lifinity: '2wT8Yq49kHgDzXuPxZSaeLaH1qbmGXtEyPy64bL7aD3c',
+  pumpswap: 'pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA',
+};
+
+test('every required Solana DEX program ID is named', () => {
+  for (const id of Object.values(POOL_OWNERS)) assert.ok(DEX_PROGRAM_NAMES[id], id);
+  assert.equal(DEX_PROGRAM_NAMES['675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8'], 'Raydium AMM v4');
+  assert.equal(DEX_PROGRAM_NAMES['Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB'], 'Meteora Pools');
+});
+
+function jsonRes(body, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+}
+
+function livePoolMock(baseMint, quoteMint) {
+  const dexes = ['orca', 'raydium-clmm', 'meteora', 'raydium', 'raydium-cpmm', 'phoenix'];
+  const addresses = dexes.map((_, i) => `Pool${String(i).padStart(40, '1')}`);
+  const rows = dexes.map((dex, i) => ({
+    id: `solana_${addresses[i]}`,
+    attributes: {
+      name: `POOL / USDC ${i}`,
+      address: addresses[i],
+      reserve_in_usd: String(1_000_000 + i * 100_000),
+      volume_usd: { h24: '250000' },
+      base_token_price_usd: '60',
+      quote_token_price_usd: '1',
+    },
+    relationships: {
+      dex: { data: { id: dex } },
+      base_token: { data: { id: `solana_${baseMint}` } },
+      quote_token: { data: { id: `solana_${quoteMint}` } },
+    },
+  }));
+  return { addresses, rows };
+}
+
+function mockLiveBookFetch(baseMint, quoteMint) {
+  const { addresses, rows } = livePoolMock(baseMint, quoteMint);
+  return async (url, init = {}) => {
+    const u = String(url);
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (u.includes('/onchain/networks/solana/tokens/') && u.includes('/pools')) return jsonRes({ data: rows });
+    if (u.includes('/simple/price')) return jsonRes({ solana: { usd: 60 } });
+    if (u.includes('/coins/') && u.includes('/tickers')) return jsonRes({ tickers: [] });
+    if (u.includes('/rwas/markets')) return jsonRes([]);
+    if (body?.method === 'getSlot') return jsonRes({ jsonrpc: '2.0', id: 1, result: 480_000_000 });
+    if (body?.method === 'getMultipleAccounts') {
+      const asked = body.params?.[0] || [];
+      return jsonRes({
+        jsonrpc: '2.0', id: 1,
+        result: {
+          context: { slot: 480_000_123 },
+          value: asked.map((addr) => ({ owner: POOL_OWNERS[dexesFor(addr, addresses, rows)] || 'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc', executable: false, space: 1000 })),
+        },
+      });
+    }
+    throw new Error(`unexpected fetch ${u}`);
+  };
+}
+
+function dexesFor(addr, addresses, rows) {
+  const i = addresses.indexOf(addr);
+  return rows[i]?.relationships?.dex?.data?.id;
+}
+
+test('getMultipleAccounts batch marks every SOL/USDC pool owner-verified with a live slot', async () => {
+  const env = { COINGECKO_API_KEY: 'x', __FETCH: mockLiveBookFetch(PAIRS['SOL/USDC'].baseMint, PAIRS['SOL/USDC'].quoteMint) };
+  const book = await getBook({ pair: 'SOL/USDC', sizeUsd: 10_000, mode: 'live', env });
+  assert.equal(book.unavailable, undefined);
+  assert.equal(book.venues.length, 6);
+  for (const v of book.venues) {
+    assert.equal(v.owner_verified, true, `${v.venue} owner`);
+    assert.equal(v.owner_slot, 480_000_123, `${v.venue} slot`);
+    assert.ok(v.owner_program_name, `${v.venue} name`);
+  }
+});
+
+test('SPYx pools also verify cleanly through the batch path', async () => {
+  const env = { COINGECKO_API_KEY: 'x', __FETCH: mockLiveBookFetch(PAIRS['SPYx/USDC'].baseMint, PAIRS['SPYx/USDC'].quoteMint) };
+  const book = await getBook({ pair: 'SPYx/USDC', sizeUsd: 10_000, mode: 'live', env });
+  assert.equal(book.unavailable, undefined);
+  assert.equal(book.venues.length, 6);
+  for (const v of book.venues) {
+    assert.equal(v.owner_verified, true, `${v.venue} owner`);
+    assert.equal(v.owner_slot, 480_000_123, `${v.venue} slot`);
+  }
+});
+
+test('CG.rpc fails over to the next Solana RPC', async () => {
+  const calls = [];
+  const cg = new CG({ SOLANA_RPC_URL: 'https://bad.example', SOLANA_RPC_URLS: 'https://good.example' }, async (url) => {
+    calls.push(String(url));
+    if (String(url).includes('bad.example')) throw new Error('connect timeout');
+    return jsonRes({ jsonrpc: '2.0', id: 1, result: 480_000_777 });
+  });
+  const slot = await cg.rpc('getSlot', []);
+  assert.equal(slot, 480_000_777);
+  assert.ok(calls.some((u) => u.includes('bad.example')));
+  assert.ok(calls.some((u) => u.includes('good.example')));
+});
+
+test('GET /favicon.ico serves an inline SVG with HTTP 200', async () => {
+  const r = await handleRequest(new Request('http://x/favicon.ico'), {});
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('content-type'), /image\/svg\+xml/);
+  const body = await r.text();
+  assert.match(body, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.match(body, /#2ee6a8/);
+});
+
+test('worker bundle serves favicon and health after build', async () => {
+  const worker = (await import('../dist/worker.mjs')).default;
+  const fav = await worker.fetch(new Request('http://x/favicon.ico'), {}, {});
+  assert.equal(fav.status, 200);
+  assert.match(fav.headers.get('content-type'), /image\/svg\+xml/);
+  const health = await worker.fetch(new Request('http://x/api/health'), {}, {});
+  assert.equal(health.status, 200);
+  assert.equal((await health.json()).service, 'crossbook');
+});

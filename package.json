@@ -3,12 +3,14 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "CROSSBOOK — price the fill, not the ticker. Solana execution-cost terminal.",
+  "description": "CROSSBOOK \u2014 price the fill, not the ticker. Solana execution-cost terminal.",
   "license": "MIT",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node src/server.mjs",
-    "test": "node --test",
+    "test": "node scripts/build-worker.mjs && node --test",
     "build:worker": "node scripts/build-worker.mjs",
     "capture": "node scripts/capture-fixtures.mjs"
   }

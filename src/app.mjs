@@ -132,6 +132,14 @@ export async function handleRequest(request, env = {}, ctx = {}) {
 
     if (path === '/api/pairs') return json({ pairs: PAIR_IDS });
 
+    if (path === '/favicon.ico') {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0b0f14"/><path d="M6 22 L14 10 L22 18 L26 12" stroke="#2ee6a8" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      return new Response(svg, {
+        status: 200,
+        headers: { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' },
+      });
+    }
+
     return json({ error: 'not found', path }, 404);
   } catch (e) {
     return json({ error: 'internal', reason: String(e?.message || e) }, 500);
